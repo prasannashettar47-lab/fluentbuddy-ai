@@ -24,26 +24,98 @@ const INTERVIEW_QUESTIONS = [
 
 const FILLER_WORDS = ['um', 'uh', 'like', 'basically', 'actually', 'literally', 'you know', 'sort of', 'kind of'];
 
-const INITIAL_MESSAGE = {
-  id: 'welcome-1',
-  sender: 'ai',
-  text: "Hi! I'm FluentBuddy, your AI conversation assistant and English coach. Ask me anything, tell me about your day, or practice an interview answer—I'll reply naturally and show you any grammar fixes or a smoother way to say it!",
-  timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
-  vocabCard: {
-    word: 'articulate',
-    ipa: '/ɑːrˈtɪkjələt/',
-    meaning: 'Able to express thoughts and ideas clearly and effectively.',
-    example: 'Practicing out loud helps you articulate complex ideas with confidence.'
-  },
-  suggestedReplies: [
-    'Can you explain how REST APIs work in simple terms?',
-    'Yesterday I have went to a tech meetup and meet new developers.',
-    'How should I introduce myself in a software engineering interview?'
-  ]
+const SESSION_CHATS_KEY = 'fluentbuddy_session_chats_v1';
+const SESSION_INTERVIEW_KEY = 'fluentbuddy_session_interview_v1';
+
+const createModeWelcomeMessage = (modeId) => {
+  const timestamp = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+
+  if (modeId === 'Interviews') {
+    return {
+      id: `int-q0-${Date.now()}`,
+      sender: 'ai',
+      text: `Question 1 of 5: ${INTERVIEW_QUESTIONS[0]}`,
+      timestamp
+    };
+  }
+
+  const modeGreetings = {
+    'AI Assistant': {
+      text: "Hi! I'm FluentBuddy, your AI conversation assistant and English coach. Ask me anything, tell me about your day, or practice an interview answer—I'll reply naturally and show you any grammar fixes or a smoother way to say it!",
+      replies: [
+        'Can you explain how REST APIs work in simple terms?',
+        'Yesterday I have went to a tech meetup and meet new developers.',
+        'How should I introduce myself in a software engineering interview?'
+      ]
+    },
+    Professors: {
+      text: "Hello! I'm Dr. Aris. Let's discuss your coursework, projects, or technical concepts in clear, confident English. What would you like to talk about today?",
+      replies: [
+        'Can you review how I explain my database project?',
+        'Yesterday I finish my operating systems lab assignment.',
+        'How can I sound more formal when emailing a professor?'
+      ]
+    },
+    Friends: {
+      text: "Hey! I'm Maya. How's your day going? Tell me what you've been up to lately—no pressure, just casual chat!",
+      replies: [
+        'Not much, I was coding all morning and now I am tired.',
+        'Yesterday I go to a new cafe with my college friends.',
+        'What kind of movies or shows do you like watching?'
+      ]
+    },
+    'Daily Errands': {
+      text: "Hi there! Let's practice everyday real-world conversations—ordering coffee, asking for directions, tech support, or networking. Where should we start?",
+      replies: [
+        'Hi, can I order an iced latte with less sugar please?',
+        'Excuse me, how do I get to the nearest metro station?',
+        'My laptop Wi-Fi keeps disconnecting—can you help me fix it?'
+      ]
+    },
+    'Custom Scenario': {
+      text: "Welcome to Custom Scenario mode! Type your topic in the box above (like 'Hackathon pitch' or 'Visa interview') and send your first message to begin.",
+      replies: [
+        'Let us practice pitching my software project in 60 seconds.',
+        'Can we roleplay a phone call with a recruiter?',
+        'Help me explain a technical bug to a non-technical teammate.'
+      ]
+    }
+  };
+
+  const selected = modeGreetings[modeId] || modeGreetings['AI Assistant'];
+
+  return {
+    id: `welcome-${modeId}-${Date.now()}`,
+    sender: 'ai',
+    text: selected.text,
+    timestamp,
+    vocabCard: {
+      word: 'articulate',
+      ipa: '/ɑːrˈtɪkjələt/',
+      meaning: 'Able to express thoughts and ideas clearly and effectively.',
+      example: 'Practicing out loud helps you articulate complex ideas with confidence.'
+    },
+    suggestedReplies: selected.replies
+  };
 };
 
+const buildDefaultChatsByMode = () => {
+  const initial = {};
+  for (const s of SCENARIOS) {
+    initial[s.id] = [createModeWelcomeMessage(s.id)];
+  }
+  return initial;
+};
+
+const buildDefaultInterviewState = () => ({
+  questionIndex: 0,
+  awaitingNext: false,
+  qaHistory: [],
+  finalReport: null
+});
+
 const DEMO_CONVERSATION = [
-  INITIAL_MESSAGE,
+  createModeWelcomeMessage('AI Assistant'),
   {
     id: 'demo-user-1',
     sender: 'user',
@@ -78,7 +150,37 @@ const DEMO_CONVERSATION = [
 export default function App() {
   const [scenario, setScenario] = useState('AI Assistant');
   const [customTopic, setCustomTopic] = useState('');
-  const [messages, setMessages] = useState([INITIAL_MESSAGE]);
+
+  // Isolated per-mode chat histories persisted in sessionStorage until tab/browser closes
+  const [chatsByMode, setChatsByMode] = useState(() => {
+    try {
+      const saved = sessionStorage.getItem(SESSION_CHATS_KEY);
+      if (saved) {
+        const parsed = JSON.parse(saved);
+        const defaults = buildDefaultChatsByMode();
+        const merged = { ...defaults };
+        for (const s of SCENARIOS) {
+          if (Array.isArray(parsed[s.id]) && parsed[s.id].length > 0) {
+            merged[s.id] = parsed[s.id];
+          }
+        }
+        return merged;
+      }
+    } catch {}
+    return buildDefaultChatsByMode();
+  });
+
+  // Persisted Interviewer Mode state so switching away & back resumes exact progress
+  const [interviewState, setInterviewState] = useState(() => {
+    try {
+      const saved = sessionStorage.getItem(SESSION_INTERVIEW_KEY);
+      if (saved) {
+        return { ...buildDefaultInterviewState(), ...JSON.parse(saved) };
+      }
+    } catch {}
+    return buildDefaultInterviewState();
+  });
+
   const [inputText, setInputText] = useState('');
   const [isLoading, setIsLoading] = useState(false);
   const [isListening, setIsListening] = useState(false);
@@ -87,7 +189,7 @@ export default function App() {
   const [showHints, setShowHints] = useState(true);
   const [showReport, setShowReport] = useState(false);
   const [showWordBank, setShowWordBank] = useState(false);
-  const [wordBank, setWordBank] = useState([INITIAL_MESSAGE.vocabCard]);
+  const [wordBank, setWordBank] = useState(() => [createModeWelcomeMessage('AI Assistant').vocabCard]);
   const [errorBanner, setErrorBanner] = useState('');
 
   // Feature 1: Mistake Memory + Professor Drill Mode
@@ -100,15 +202,8 @@ export default function App() {
     summary: null
   });
 
-  // Feature 2: Interviewer Mode + Half-Duplex Voice States
+  // Feature 2: Half-Duplex Voice States ('Your Turn' | 'Listening' | 'Thinking' | 'Interviewer Speaking')
   const [interviewTurnState, setInterviewTurnState] = useState('Your Turn');
-  const [interviewState, setInterviewState] = useState({
-    active: false,
-    questionIndex: 0,
-    awaitingNext: false,
-    qaHistory: [],
-    finalReport: null
-  });
 
   const chatEndRef = useRef(null);
   const recognitionRef = useRef(null);
@@ -117,9 +212,36 @@ export default function App() {
   const scenarioRef = useRef(scenario);
   const handleSendRef = useRef(null);
 
+  // Active messages for the currently selected mode
+  const messages = chatsByMode[scenario] || [];
+
+  const updateModeMessages = (targetMode, updater) => {
+    setChatsByMode((prev) => {
+      const currentList = prev[targetMode] || [];
+      const nextList = typeof updater === 'function' ? updater(currentList) : updater;
+      return {
+        ...prev,
+        [targetMode]: nextList
+      };
+    });
+  };
+
   useEffect(() => {
     scenarioRef.current = scenario;
   }, [scenario]);
+
+  // Sync per-mode chats & interview progress to sessionStorage
+  useEffect(() => {
+    try {
+      sessionStorage.setItem(SESSION_CHATS_KEY, JSON.stringify(chatsByMode));
+    } catch {}
+  }, [chatsByMode]);
+
+  useEffect(() => {
+    try {
+      sessionStorage.setItem(SESSION_INTERVIEW_KEY, JSON.stringify(interviewState));
+    } catch {}
+  }, [interviewState]);
 
   useEffect(() => {
     getOrCreateUserId();
@@ -132,7 +254,7 @@ export default function App() {
 
   useEffect(() => {
     chatEndRef.current?.scrollIntoView({ behavior: 'smooth' });
-  }, [messages, isLoading, drillState.summary, interviewState.finalReport]);
+  }, [scenario, messages, isLoading, drillState.summary, interviewState.finalReport]);
 
   // Web Speech Recognition with 1.5s silence auto-stop in Interviewer Mode
   useEffect(() => {
@@ -277,7 +399,7 @@ export default function App() {
       summary: null
     });
 
-    setMessages([
+    updateModeMessages('Professors', [
       {
         id: `drill-init-${Date.now()}`,
         sender: 'ai',
@@ -313,7 +435,7 @@ export default function App() {
         currentQuestion: firstQuestion
       }));
 
-      setMessages([
+      updateModeMessages('Professors', [
         {
           id: `drill-q1-${Date.now()}`,
           sender: 'ai',
@@ -330,41 +452,46 @@ export default function App() {
     }
   };
 
-  const initializeInterviewMode = () => {
+  const resetInterviewMode = () => {
     window.speechSynthesis?.cancel();
-    const firstQ = INTERVIEW_QUESTIONS[0];
-    setInterviewState({
-      active: true,
-      questionIndex: 0,
-      awaitingNext: false,
-      qaHistory: [],
-      finalReport: null
-    });
+    const freshInterview = buildDefaultInterviewState();
+    setInterviewState(freshInterview);
     setInterviewTurnState('Your Turn');
-    setMessages([
-      {
-        id: `int-q0-${Date.now()}`,
-        sender: 'ai',
-        text: `Question 1 of 5: ${firstQ}`,
-        timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
-      }
-    ]);
+    const firstMsg = createModeWelcomeMessage('Interviews');
+    updateModeMessages('Interviews', [firstMsg]);
     if (autoVoice) {
-      speakText(firstQ, true);
+      speakText(INTERVIEW_QUESTIONS[0], true);
     }
   };
 
+  const exitProfessorDrill = () => {
+    setDrillState({
+      active: false,
+      questionNumber: 0,
+      currentQuestion: '',
+      results: [],
+      summary: null
+    });
+    updateModeMessages('Professors', [createModeWelcomeMessage('Professors')]);
+  };
+
   const handleScenarioChange = (newScenario) => {
+    if (newScenario === scenario) return;
+
     window.speechSynthesis?.cancel();
+    if (silenceTimerRef.current) clearTimeout(silenceTimerRef.current);
     if (isListening && recognitionRef.current) {
       try {
         recognitionRef.current.stop();
       } catch {}
     }
-    setScenario(newScenario);
+
+    setInputText('');
+    latestTranscriptRef.current = '';
     setErrorBanner('');
 
-    if (newScenario !== 'Professors') {
+    // If leaving an active drill in Professors, cleanly close drill state
+    if (scenario === 'Professors' && drillState.active) {
       setDrillState({
         active: false,
         questionNumber: 0,
@@ -374,12 +501,22 @@ export default function App() {
       });
     }
 
+    // Ensure target mode has its initialized chat array
+    setChatsByMode((prev) => {
+      if (Array.isArray(prev[newScenario]) && prev[newScenario].length > 0) {
+        return prev;
+      }
+      return {
+        ...prev,
+        [newScenario]: [createModeWelcomeMessage(newScenario)]
+      };
+    });
+
     if (newScenario === 'Interviews') {
-      initializeInterviewMode();
-    } else {
-      setInterviewState((prev) => ({ ...prev, active: false }));
       setInterviewTurnState('Your Turn');
     }
+
+    setScenario(newScenario);
   };
 
   const handleNextInterviewQuestion = async () => {
@@ -434,7 +571,7 @@ export default function App() {
       awaitingNext: false
     }));
 
-    setMessages((prev) => [
+    updateModeMessages('Interviews', (prev) => [
       ...prev,
       {
         id: `int-q${nextIdx}-${Date.now()}`,
@@ -454,6 +591,8 @@ export default function App() {
   const handleSendMessage = async (overrideText) => {
     const textToSend = (typeof overrideText === 'string' ? overrideText : inputText).trim();
     if (!textToSend || isLoading) return;
+
+    const targetScenario = scenario;
 
     if (silenceTimerRef.current) clearTimeout(silenceTimerRef.current);
     if (isListening && recognitionRef.current) {
@@ -477,12 +616,13 @@ export default function App() {
       coaching: null
     };
 
-    const updatedMessages = [...messages, newUserMessage];
-    setMessages(updatedMessages);
+    const currentModeMessages = chatsByMode[targetScenario] || [];
+    const updatedMessages = [...currentModeMessages, newUserMessage];
+    updateModeMessages(targetScenario, updatedMessages);
     setIsLoading(true);
 
     // 1. PROFESSOR DRILL MODE
-    if (scenario === 'Professors' && drillState.active) {
+    if (targetScenario === 'Professors' && drillState.active) {
       try {
         const res = await fetch('/api/chat', {
           method: 'POST',
@@ -515,7 +655,7 @@ export default function App() {
         const updatedResults = [...drillState.results, newResult];
         const nextQNum = drillState.questionNumber + 1;
 
-        setMessages((prev) => [
+        updateModeMessages('Professors', (prev) => [
           ...prev.map((m) => (m.id === userMsgId ? { ...m, drillFeedback: evalData } : m)),
           {
             id: `drill-ai-${Date.now()}`,
@@ -547,7 +687,7 @@ export default function App() {
           }));
         }
 
-        if (autoVoice) speakText(data.assistantReply);
+        if (autoVoice && scenarioRef.current === 'Professors') speakText(data.assistantReply);
       } catch (err) {
         setErrorBanner(err.message || 'Connection error during drill.');
       } finally {
@@ -557,7 +697,7 @@ export default function App() {
     }
 
     // 2. INTERVIEWER MODE
-    if (scenario === 'Interviews' && interviewState.active) {
+    if (targetScenario === 'Interviews') {
       setInterviewTurnState('Thinking');
       const currentQ = INTERVIEW_QUESTIONS[interviewState.questionIndex];
 
@@ -591,7 +731,7 @@ export default function App() {
           singleFix: data.singleFix
         };
 
-        setMessages((prev) =>
+        updateModeMessages('Interviews', (prev) =>
           prev.map((m) => (m.id === userMsgId ? { ...m, interviewEval: evalRecord } : m))
         );
 
@@ -610,7 +750,7 @@ export default function App() {
       return;
     }
 
-    // 3. STANDARD MODE
+    // 3. STANDARD MODE (AI Assistant, Friends, Professors, Daily Errands, Custom Scenario)
     try {
       const historyPayload = updatedMessages.slice(-10).map((m) => ({
         role: m.sender === 'user' ? 'user' : 'model',
@@ -623,7 +763,7 @@ export default function App() {
         body: JSON.stringify({
           message: textToSend,
           history: historyPayload.slice(0, -1),
-          scenario,
+          scenario: targetScenario,
           customTopic
         })
       });
@@ -634,7 +774,7 @@ export default function App() {
       }
 
       if (
-        (scenario === 'Friends' || scenario === 'Professors') &&
+        (targetScenario === 'Friends' || targetScenario === 'Professors') &&
         data.extractedMistake?.hasMistake
       ) {
         await saveMistake(data.extractedMistake);
@@ -643,7 +783,7 @@ export default function App() {
 
       const aiReplyText = data.assistantReply || "I'm here! Could you tell me a bit more about that?";
 
-      setMessages((prev) => {
+      updateModeMessages(targetScenario, (prev) => {
         const withCoaching = prev.map((msg) =>
           msg.id === userMsgId ? { ...msg, coaching: data.coaching } : msg
         );
@@ -668,7 +808,7 @@ export default function App() {
         });
       }
 
-      if (autoVoice) {
+      if (autoVoice && scenarioRef.current === targetScenario) {
         speakText(aiReplyText);
       }
     } catch (err) {
@@ -682,6 +822,7 @@ export default function App() {
     handleSendRef.current = handleSendMessage;
   });
 
+  // Telemetry calculated for currently active mode
   const userMessages = messages.filter((m) => m.sender === 'user');
   const totalWords = userMessages.reduce(
     (sum, m) => sum + m.text.split(/\s+/).filter(Boolean).length,
@@ -710,21 +851,29 @@ export default function App() {
   const activePersona = SCENARIOS.find((s) => s.id === scenario)?.persona || 'FluentBuddy AI';
 
   const loadDemo = () => {
-    setScenario('AI Assistant');
+    window.speechSynthesis?.cancel();
     setDrillState({ active: false, questionNumber: 0, currentQuestion: '', results: [], summary: null });
-    setInterviewState({ active: false, questionIndex: 0, awaitingNext: false, qaHistory: [], finalReport: null });
-    setMessages(DEMO_CONVERSATION);
-    setWordBank([DEMO_CONVERSATION[2].vocabCard, INITIAL_MESSAGE.vocabCard]);
+    setScenario('AI Assistant');
+    updateModeMessages('AI Assistant', DEMO_CONVERSATION);
+    setWordBank((prev) => {
+      const demoWord = DEMO_CONVERSATION[2].vocabCard;
+      const exists = prev.some((w) => w.word.toLowerCase() === demoWord.word.toLowerCase());
+      return exists ? prev : [demoWord, ...prev];
+    });
   };
 
-  const resetChat = () => {
+  // Clear resets ONLY the currently active mode's chat/progress
+  const resetCurrentMode = () => {
     window.speechSynthesis?.cancel();
     setErrorBanner('');
-    setDrillState({ active: false, questionNumber: 0, currentQuestion: '', results: [], summary: null });
-    if (scenario === 'Interviews') {
-      initializeInterviewMode();
+
+    if (scenario === 'Professors') {
+      setDrillState({ active: false, questionNumber: 0, currentQuestion: '', results: [], summary: null });
+      updateModeMessages('Professors', [createModeWelcomeMessage('Professors')]);
+    } else if (scenario === 'Interviews') {
+      resetInterviewMode();
     } else {
-      setMessages([INITIAL_MESSAGE]);
+      updateModeMessages(scenario, [createModeWelcomeMessage(scenario)]);
     }
   };
 
@@ -748,7 +897,7 @@ export default function App() {
               <div className="flex items-center gap-2">
                 <h1 className="font-semibold text-base sm:text-lg text-white">FluentBuddy AI</h1>
                 <span className="text-[10px] uppercase tracking-wider px-2 py-0.5 rounded-full bg-emerald-500/15 text-emerald-300 border border-emerald-500/30">
-                  {drillState.active ? 'Professor Drill Mode' : 'Assistant + Coach'}
+                  {drillState.active && scenario === 'Professors' ? 'Professor Drill Mode' : 'Assistant + Coach'}
                 </span>
               </div>
               <p className="text-xs text-emerald-400">{activePersona} • online</p>
@@ -775,8 +924,8 @@ export default function App() {
               Word Bank ({wordBank.length})
             </button>
             <button
-              onClick={resetChat}
-              title="Reset conversation"
+              onClick={resetCurrentMode}
+              title={`Clear ${scenario} conversation`}
               className="text-xs px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-rose-950/60 text-slate-400 hover:text-rose-300 border border-slate-700 transition"
             >
               Clear
@@ -827,7 +976,7 @@ export default function App() {
           </div>
         </div>
 
-        {scenario === 'Interviews' && interviewState.active && (
+        {scenario === 'Interviews' && (
           <div className="max-w-5xl mx-auto mt-2.5 pt-2 border-t border-slate-800/80 flex flex-wrap items-center justify-between gap-2">
             <div className="flex items-center gap-2 text-xs">
               <span className="text-slate-400">
@@ -1000,387 +1149,4 @@ export default function App() {
                     Answer Evaluation — Q{msg.interviewEval.questionIndex + 1}/5
                   </span>
                   <div className="flex items-center gap-2 text-[11px]">
-                    <span className="px-2 py-0.5 rounded bg-[#202c33] text-emerald-300">
-                      Fluency: <strong>{msg.interviewEval.scores?.fluency}/10</strong>
-                    </span>
-                    <span className="px-2 py-0.5 rounded bg-[#202c33] text-sky-300">
-                      Grammar: <strong>{msg.interviewEval.scores?.grammar}/10</strong>
-                    </span>
-                    <span className="px-2 py-0.5 rounded bg-[#202c33] text-amber-300">
-                      Content: <strong>{msg.interviewEval.scores?.content}/10</strong>
-                    </span>
-                  </div>
-                </div>
-
-                <div>
-                  <span className="text-slate-400 font-semibold block text-[11px]">a) Your Answer:</span>
-                  <p className="text-slate-200 mt-0.5">"{msg.interviewEval.userAnswer}"</p>
-                </div>
-
-                <div>
-                  <div className="flex items-center justify-between">
-                    <span className="text-slate-400 font-semibold block text-[11px]">
-                      b) Expected Answer (Interview-Ready):
-                    </span>
-                    <button
-                      onClick={() => speakText(msg.interviewEval.expectedAnswer)}
-                      className="text-[11px] text-emerald-300 hover:underline"
-                    >
-                      🔊 Hear sample
-                    </button>
-                  </div>
-                  <p className="text-sky-200 bg-[#202c33] rounded-lg p-2.5 mt-1 leading-relaxed whitespace-pre-line border border-slate-800">
-                    {msg.interviewEval.expectedAnswer}
-                  </p>
-                </div>
-
-                <div>
-                  <span className="text-slate-400 font-semibold block text-[11px]">d) 1 Fix Only:</span>
-                  {msg.interviewEval.singleFix?.hasMistake ? (
-                    <div className="mt-1 bg-[#202c33] rounded-lg p-2.5 border border-amber-500/30 space-y-1">
-                      <p className="text-rose-300 line-through">
-                        "{msg.interviewEval.singleFix.original}"
-                      </p>
-                      <p className="text-emerald-300 font-medium">
-                        ✓ "{msg.interviewEval.singleFix.corrected}"
-                      </p>
-                      <p className="text-slate-400">{msg.interviewEval.singleFix.explanation}</p>
-                    </div>
-                  ) : (
-                    <p className="text-emerald-300 mt-0.5">✓ No major grammar mistakes found!</p>
-                  )}
-                </div>
-
-                {interviewState.awaitingNext &&
-                  interviewState.questionIndex === msg.interviewEval.questionIndex &&
-                  !interviewState.finalReport && (
-                    <div className="pt-1 flex justify-end">
-                      <button
-                        onClick={handleNextInterviewQuestion}
-                        disabled={isLoading}
-                        className="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-semibold text-xs transition"
-                      >
-                        {interviewState.questionIndex < INTERVIEW_QUESTIONS.length - 1
-                          ? 'Next Question →'
-                          : 'View Final Report →'}
-                      </button>
-                    </div>
-                  )}
-              </div>
-            )}
-
-            {msg.sender === 'user' && msg.coaching && scenario !== 'Interviews' && (
-              <div
-                className={`mt-2 max-w-[88%] sm:max-w-[78%] w-full rounded-xl p-3.5 border text-xs shadow-sm ${
-                  msg.coaching.hasMistake
-                    ? 'bg-[#1b242c] border-amber-500/40'
-                    : 'bg-[#142622] border-emerald-500/40'
-                }`}
-              >
-                <div className="flex items-center justify-between mb-2">
-                  <span
-                    className={`font-semibold uppercase tracking-wider text-[10px] px-2 py-0.5 rounded-full ${
-                      msg.coaching.hasMistake
-                        ? 'bg-amber-500/15 text-amber-300'
-                        : 'bg-emerald-500/15 text-emerald-300'
-                    }`}
-                  >
-                    {msg.coaching.hasMistake ? '✎ Grammar & Phrasing Fix' : '✓ Spot On! Natural Phrasing'}
-                  </span>
-                  <button
-                    onClick={() => speakText(msg.coaching.betterWayToAsk)}
-                    className="text-slate-300 hover:text-white text-[11px] flex items-center gap-1"
-                  >
-                    🔊 Hear natural version
-                  </button>
-                </div>
-
-                {msg.coaching.hasMistake && (
-                  <div className="mb-2">
-                    <span className="text-slate-400 font-medium block text-[11px]">Corrected Sentence:</span>
-                    <p className="text-emerald-300 font-medium text-sm mt-0.5">
-                      "{msg.coaching.correctedSentence}"
-                    </p>
-                  </div>
-                )}
-
-                <div className="mb-2">
-                  <span className="text-slate-400 font-medium block text-[11px]">
-                    Better / More Natural Way to Say or Ask:
-                  </span>
-                  <p className="text-sky-300 font-medium text-sm mt-0.5">
-                    "{msg.coaching.betterWayToAsk}"
-                  </p>
-                </div>
-
-                <p className="text-slate-300 bg-slate-900/60 rounded-lg px-2.5 py-1.5 border border-slate-800">
-                  💡 <strong>Tip:</strong> {msg.coaching.quickTip}
-                </p>
-              </div>
-            )}
-          </div>
-        ))}
-
-        {drillState.summary && (
-          <div className="bg-[#182229] border border-emerald-500/40 rounded-2xl p-4 text-xs space-y-3">
-            <div className="flex items-center justify-between">
-              <h3 className="text-sm font-bold text-white">Drill Complete — Summary</h3>
-              <span className="px-2.5 py-1 rounded-full bg-emerald-500/15 text-emerald-300 font-bold">
-                Score: {drillState.summary.correctTotal} / {drillState.summary.total}
-              </span>
-            </div>
-            <div className="space-y-2">
-              {drillState.summary.results.map((r, i) => (
-                <div key={i} className="bg-[#202c33] p-2.5 rounded-xl border border-slate-800">
-                  <div className="flex items-center justify-between">
-                    <span className="font-semibold text-slate-300">Q{r.questionNumber}</span>
-                    <span className={r.isCorrect ? 'text-emerald-400' : 'text-amber-300'}>
-                      {r.isCorrect ? '✓ Correct' : '✕ Needs Practice'}
-                    </span>
-                  </div>
-                  <p className="text-emerald-300 mt-1">"{r.correctedSentence}"</p>
-                </div>
-              ))}
-            </div>
-            <button
-              onClick={() =>
-                setDrillState({ active: false, questionNumber: 0, currentQuestion: '', results: [], summary: null })
-              }
-              className="px-3.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white font-medium"
-            >
-              Back to Regular Chat
-            </button>
-          </div>
-        )}
-
-        {interviewState.finalReport && (
-          <div className="bg-[#182229] border border-emerald-500/50 rounded-2xl p-5 text-xs space-y-4 shadow-lg">
-            <div className="flex items-center justify-between border-b border-slate-800 pb-3">
-              <div>
-                <h3 className="text-base font-bold text-white">Final Interview Report</h3>
-                <p className="text-slate-400">5-Question Mock Interview Summary</p>
-              </div>
-              <div className="text-right">
-                <div className="text-2xl font-bold text-emerald-400">
-                  {interviewState.finalReport.totalScoreOutOf50} / 50
-                </div>
-                <span className="text-[11px] text-slate-400">Total Score</span>
-              </div>
-            </div>
-
-            <div className="grid sm:grid-cols-2 gap-3">
-              <div className="bg-[#202c33] p-3 rounded-xl border border-slate-800">
-                <h4 className="font-semibold text-emerald-300 mb-1.5">2 Good Points</h4>
-                <ul className="list-disc list-inside space-y-1 text-slate-200">
-                  {(interviewState.finalReport.goodPoints || []).map((pt, idx) => (
-                    <li key={idx}>{pt}</li>
-                  ))}
-                </ul>
-              </div>
-
-              <div className="bg-[#202c33] p-3 rounded-xl border border-slate-800">
-                <h4 className="font-semibold text-amber-300 mb-1.5">2 Things to Improve</h4>
-                <ul className="list-disc list-inside space-y-1 text-slate-200">
-                  {(interviewState.finalReport.toImprove || []).map((tip, idx) => (
-                    <li key={idx}>{tip}</li>
-                  ))}
-                </ul>
-              </div>
-            </div>
-
-            {interviewState.finalReport.topMistakes?.length > 0 && (
-              <div className="bg-[#202c33] p-3 rounded-xl border border-slate-800 space-y-2">
-                <h4 className="font-semibold text-rose-300">Top 3 Mistakes (Saved to Mistake Memory)</h4>
-                {interviewState.finalReport.topMistakes.map((m, idx) => (
-                  <div key={idx} className="border-t border-slate-700/60 pt-1.5 first:border-0 first:pt-0">
-                    <span className="text-[10px] uppercase text-amber-300">{m.mistake_type}</span>
-                    <p className="text-rose-300 line-through">"{m.original}"</p>
-                    <p className="text-emerald-300">✓ "{m.corrected}"</p>
-                  </div>
-                ))}
-              </div>
-            )}
-
-            <button
-              onClick={initializeInterviewMode}
-              className="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-semibold"
-            >
-              Restart Mock Interview
-            </button>
-          </div>
-        )}
-
-        {isLoading && (
-          <div className="flex items-start">
-            <div className="bg-[#202c33] border border-slate-800 rounded-2xl px-4 py-3 text-xs text-slate-300 flex items-center gap-2">
-              <span className="w-2 h-2 rounded-full bg-emerald-400 animate-bounce" />
-              <span className="w-2 h-2 rounded-full bg-emerald-400 animate-bounce [animation-delay:150ms]" />
-              <span className="w-2 h-2 rounded-full bg-emerald-400 animate-bounce [animation-delay:300ms]" />
-              <span className="ml-1">
-                {scenario === 'Interviews' ? 'Evaluating your interview answer...' : 'Analyzing your sentence & replying...'}
-              </span>
-            </div>
-          </div>
-        )}
-
-        <div ref={chatEndRef} />
-      </main>
-
-      {/* Suggested Reply Pills */}
-      {showHints &&
-        !drillState.active &&
-        scenario !== 'Interviews' &&
-        latestAiMessage?.suggestedReplies?.length > 0 && (
-          <div className="max-w-4xl w-full mx-auto px-4 pb-2">
-            <div className="flex items-center gap-2 overflow-x-auto pb-1">
-              <span className="text-[11px] text-amber-400 whitespace-nowrap font-medium">Try saying:</span>
-              {latestAiMessage.suggestedReplies.map((hint, idx) => (
-                <button
-                  key={idx}
-                  onClick={() => handleSendMessage(hint)}
-                  disabled={isLoading}
-                  className="text-xs bg-[#182229] hover:bg-[#24323c] text-slate-200 border border-slate-700/80 px-3 py-1.5 rounded-full whitespace-nowrap transition disabled:opacity-50"
-                >
-                  {hint}
-                </button>
-              ))}
-            </div>
-          </div>
-        )}
-
-      {/* Bottom Input & Microphone Bar */}
-      <footer className="bg-[#111b21] border-t border-slate-800 px-3 sm:px-4 py-3">
-        <form
-          onSubmit={(e) => {
-            e.preventDefault();
-            handleSendMessage();
-          }}
-          className="max-w-4xl mx-auto flex items-center gap-2"
-        >
-          <button
-            type="button"
-            onClick={() => setShowHints((h) => !h)}
-            title="Toggle suggested reply hints"
-            className={`w-10 h-10 rounded-full flex items-center justify-center border transition shrink-0 ${
-              showHints
-                ? 'bg-amber-500/15 border-amber-500/40 text-amber-300'
-                : 'bg-[#202c33] border-slate-700 text-slate-400'
-            }`}
-          >
-            💡
-          </button>
-
-          <input
-            type="text"
-            value={inputText}
-            onChange={(e) => setInputText(e.target.value)}
-            disabled={scenario === 'Interviews' && interviewState.awaitingNext}
-            placeholder={
-              scenario === 'Interviews' && interviewState.awaitingNext
-                ? 'Click Next Question above to continue...'
-                : isListening
-                ? 'Listening... speak clearly in English...'
-                : 'Ask anything or tap the mic to talk with your AI assistant...'
-            }
-            className="flex-1 bg-[#202c33] text-slate-100 placeholder-slate-400 text-sm rounded-full px-4 py-2.5 border border-slate-700 focus:outline-none focus:border-emerald-500 disabled:opacity-50"
-          />
-
-          <button
-            type="button"
-            onClick={toggleMic}
-            disabled={scenario === 'Interviews' && interviewState.awaitingNext}
-            title={isListening ? 'Stop recording' : 'Speak with microphone'}
-            className={`w-10 h-10 rounded-full flex items-center justify-center transition shrink-0 disabled:opacity-50 ${
-              isListening
-                ? 'bg-rose-600 text-white animate-pulse'
-                : 'bg-[#202c33] hover:bg-slate-700 text-emerald-400 border border-slate-700'
-            }`}
-          >
-            🎤
-          </button>
-
-          <button
-            type="submit"
-            disabled={!inputText.trim() || isLoading || (scenario === 'Interviews' && interviewState.awaitingNext)}
-            className="px-4 h-10 rounded-full bg-emerald-600 hover:bg-emerald-500 disabled:bg-slate-800 disabled:text-slate-500 text-white text-sm font-medium transition shrink-0"
-          >
-            Send
-          </button>
-        </form>
-      </footer>
-
-      {/* Session Report Modal */}
-      {showReport && (
-        <div className="fixed inset-0 bg-black/70 z-50 flex items-center justify-center p-4">
-          <div className="bg-[#111b21] border border-slate-700 rounded-2xl max-w-md w-full p-6 space-y-4">
-            <div className="flex items-center justify-between">
-              <h2 className="text-lg font-bold text-white">Executive Session Report</h2>
-              <button onClick={() => setShowReport(false)} className="text-slate-400 hover:text-white">
-                ✕
-              </button>
-            </div>
-            <div className="grid grid-cols-2 gap-3 text-center">
-              <div className="bg-[#202c33] p-3 rounded-xl">
-                <div className="text-2xl font-bold text-emerald-400">{fluencyScore}/100</div>
-                <div className="text-xs text-slate-400 mt-1">Fluency Score</div>
-              </div>
-              <div className="bg-[#202c33] p-3 rounded-xl">
-                <div className="text-2xl font-bold text-sky-400">{totalWords}</div>
-                <div className="text-xs text-slate-400 mt-1">Words Practiced</div>
-              </div>
-              <div className="bg-[#202c33] p-3 rounded-xl">
-                <div className="text-2xl font-bold text-amber-400">{fillerCount}</div>
-                <div className="text-xs text-slate-400 mt-1">Filler Words</div>
-              </div>
-              <div className="bg-[#202c33] p-3 rounded-xl">
-                <div className="text-2xl font-bold text-purple-400">{wordBank.length}</div>
-                <div className="text-xs text-slate-400 mt-1">Saved Vocabulary</div>
-              </div>
-            </div>
-            <p className="text-xs text-slate-300 leading-relaxed">
-              Every turn evaluates grammar accuracy, suggests native-sounding phrasing, and tracks filler habits in real time.
-            </p>
-            <button
-              onClick={() => setShowReport(false)}
-              className="w-full py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-sm font-medium"
-            >
-              Continue Practicing
-            </button>
-          </div>
-        </div>
-      )}
-
-      {/* Word Bank Modal */}
-      {showWordBank && (
-        <div className="fixed inset-0 bg-black/70 z-50 flex items-center justify-center p-4">
-          <div className="bg-[#111b21] border border-slate-700 rounded-2xl max-w-md w-full p-6 space-y-4 max-h-[80vh] overflow-y-auto">
-            <div className="flex items-center justify-between">
-              <h2 className="text-lg font-bold text-white">Saved Word Bank ({wordBank.length})</h2>
-              <button onClick={() => setShowWordBank(false)} className="text-slate-400 hover:text-white">
-                ✕
-              </button>
-            </div>
-            <div className="space-y-3">
-              {wordBank.map((item, idx) => (
-                <div key={idx} className="bg-[#202c33] p-3 rounded-xl border border-slate-800">
-                  <div className="flex items-center justify-between">
-                    <span className="font-bold text-emerald-300 text-sm">{item.word}</span>
-                    <button
-                      onClick={() => speakText(item.word)}
-                      className="text-xs text-slate-300 hover:text-white"
-                    >
-                      🔊 Pronounce
-                    </button>
-                  </div>
-                  <div className="text-xs text-slate-400">{item.ipa}</div>
-                  <p className="text-xs text-slate-200 mt-1">{item.meaning}</p>
-                  <p className="text-xs text-slate-400 italic mt-1">"{item.example}"</p>
-                </div>
-              ))}
-            </div>
-          </div>
-        </div>
-      )}
-    </div>
-  );
-}
+                    <span className="px-2 py-0.5 rounded bg-[#202c33
