@@ -36,54 +36,50 @@ export default async function handler(req, res) {
 CORE BEHAVIOR:
 1. CONVERSATIONAL AI ASSISTANT (assistantReply):
    - ${selectedDirective}
-   - NEVER give robotic or generic filler replies. Directly answer the user's question, explain concepts clearly if asked, react genuinely to their lines, and keep the conversation moving naturally (2–4 concise, speakable sentences ideal for voice playback).
+   - Directly answer the user's question, react genuinely to their lines, and keep the conversation moving naturally (2–4 concise, speakable sentences ideal for voice playback).
 2. LIVE SENTENCE COACHING (coaching):
-   - Carefully inspect the user's latest message for grammar, tense, preposition, article, word-order, or awkward phrasing mistakes.
-   - hasMistake: Set to true if there is ANY grammatical error, missing word, wrong tense, or unnatural phrasing. Set to false ONLY if the user's sentence is completely natural and grammatically sound.
-   - correctedSentence: Provide the exact fixed version of what the user just said or asked (keeping their original meaning intact). If hasMistake is false, repeat their clean sentence.
-   - betterWayToAsk: Provide a polished, native-sounding, confident alternative way to say or ask the exact same thing (especially useful in real-life conversations or interviews).
-   - quickTip: If hasMistake is true, give a crisp 1-sentence explanation of the grammar/phrasing fix (e.g., "Use 'did you go' instead of 'did you went' after 'did'."). If hasMistake is false, give a brief encouraging praise note (e.g., "Spot on! Clear, natural, and grammatically accurate.").
+   - Inspect the user's latest message for grammar, tense, preposition, article, word-order, or awkward phrasing mistakes.
+   - hasMistake: Set to true if there is ANY grammatical error, missing word, wrong tense, or unnatural phrasing. Set to false ONLY if completely natural and grammatically sound.
+   - correctedSentence: Provide the exact fixed version of what the user just said or asked. If hasMistake is false, repeat their clean sentence.
+   - betterWayToAsk: Provide a polished, native-sounding alternative way to say or ask the exact same thing.
+   - quickTip: A crisp 1-sentence explanation of the fix, or brief praise if error-free.
 3. VOCABULARY & REPLY HINTS:
-   - vocabCard: Pick 1 useful word or idiom from your reply (or relevant to the topic) with IPA pronunciation, clear definition, and an example sentence.
-   - suggestedReplies: Provide 3 natural, varied ways the user can reply next to continue the conversation.`;
+   - vocabCard: Pick 1 useful word or idiom with IPA pronunciation, clear definition, and an example sentence.
+   - suggestedReplies: Provide 3 natural follow-up responses the user can click or speak next.`;
+
+    // Keep last 6 turns (3 exchanges) so context stays fast and never hits token limits
+    const validHistory = history
+      .filter((turn) => turn && typeof turn.text === 'string' && turn.text.trim().length > 0)
+      .slice(-6)
+      .map((turn) => ({
+        role: turn.role === 'user' ? 'user' : 'model',
+        parts: [{ text: turn.text.trim() }]
+      }));
+
+    // Ensure history starts with a 'user' turn (Gemini API requirement)
+    while (validHistory.length > 0 && validHistory[0].role !== 'user') {
+      validHistory.shift();
+    }
 
     const formattedContents = [
-      ...history.slice(-10).map((turn) => ({
-        role: turn.role === 'user' ? 'user' : 'model',
-        parts: [{ text: turn.text }]
-      })),
+      ...validHistory,
       {
         role: 'user',
-        parts: [{ text: message }]
+        parts: [{ text: message.trim() }]
       }
     ];
 
     const responseSchema = {
       type: 'OBJECT',
       properties: {
-        assistantReply: {
-          type: 'STRING',
-          description: 'Direct, helpful, natural conversational reply answering or reacting to the user.'
-        },
+        assistantReply: { type: 'STRING' },
         coaching: {
           type: 'OBJECT',
           properties: {
-            hasMistake: {
-              type: 'BOOLEAN',
-              description: 'True if the user message has grammar, tense, or phrasing issues; false if completely natural.'
-            },
-            correctedSentence: {
-              type: 'STRING',
-              description: 'The grammatically corrected version of the user input.'
-            },
-            betterWayToAsk: {
-              type: 'STRING',
-              description: 'A more natural, fluent, native-sounding way to phrase or ask the same thing.'
-            },
-            quickTip: {
-              type: 'STRING',
-              description: 'A 1-line explanation of why the correction improves the sentence, or brief praise if error-free.'
-            }
+            hasMistake: { type: 'BOOLEAN' },
+            correctedSentence: { type: 'STRING' },
+            betterWayToAsk: { type: 'STRING' },
+            quickTip: { type: 'STRING' }
           },
           required: ['hasMistake', 'correctedSentence', 'betterWayToAsk', 'quickTip']
         },
@@ -99,8 +95,7 @@ CORE BEHAVIOR:
         },
         suggestedReplies: {
           type: 'ARRAY',
-          items: { type: 'STRING' },
-          description: '3 natural follow-up responses the user can click or speak next.'
+          items: { type: 'STRING' }
         }
       },
       required: ['assistantReply', 'coaching', 'vocabCard', 'suggestedReplies']
@@ -108,40 +103,79 @@ CORE BEHAVIOR:
 
     const geminiUrl = `https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash-lite:generateContent?key=${apiKey}`;
 
-    const geminiRes = await fetch(geminiUrl, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        systemInstruction: {
-          parts: [{ text: systemInstruction }]
-        },
-        contents: formattedContents,
-        generationConfig: {
-          temperature: 0.7,
-          responseMimeType: 'application/json',
-          responseSchema
-        }
-      })
+    const requestBody = JSON.stringify({
+      systemInstruction: {
+        parts: [{ text: systemInstruction }]
+      },
+      contents: formattedContents,
+      generationConfig: {
+        temperature: 0.7,
+        responseMimeType: 'application/json',
+        responseSchema
+      }
     });
 
+    // Helper with 1 automatic retry for transient rate-limit/overload (429 / 503)
+    const callGeminiWithRetry = async () => {
+      let response = await fetch(geminiUrl, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: requestBody
+      });
+
+      if (response.status === 429 || response.status === 503) {
+        await new Promise((resolve) => setTimeout(resolve, 2500));
+        response = await fetch(geminiUrl, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: requestBody
+        });
+      }
+      return response;
+    };
+
+    const geminiRes = await callGeminiWithRetry();
     const data = await geminiRes.json();
 
     if (!geminiRes.ok) {
-      console.error('Gemini API Error:', data);
+      if (geminiRes.status === 429) {
+        return res.status(429).json({
+          error: 'Free-tier speed limit reached. Wait 10–15 seconds and send your message again!'
+        });
+      }
       return res.status(geminiRes.status).json({
-        error: data?.error?.message || 'Failed to communicate with Gemini API.'
+        error: data?.error?.message || 'Gemini API temporarily unavailable. Please try again.'
       });
     }
 
     const rawText = data?.candidates?.[0]?.content?.parts?.[0]?.text;
     if (!rawText) {
-      return res.status(500).json({ error: 'Empty response received from Gemini.' });
+      return res.status(200).json({
+        assistantReply: "I didn't quite catch that—could you rephrase or ask that in a slightly different way?",
+        coaching: {
+          hasMistake: false,
+          correctedSentence: message.trim(),
+          betterWayToAsk: message.trim(),
+          quickTip: 'Try rephrasing your thought clearly to keep the conversation flowing.'
+        },
+        vocabCard: {
+          word: 'rephrase',
+          ipa: '/ˌriːˈfreɪz/',
+          meaning: 'To express an idea in a different or clearer way.',
+          example: 'Let me rephrase my question so it is easier to answer.'
+        },
+        suggestedReplies: [
+          'Can you give me an example?',
+          'Let me explain what I meant.',
+          'Let us talk about a new topic!'
+        ]
+      });
     }
 
     const parsedPayload = JSON.parse(rawText);
     return res.status(200).json(parsedPayload);
   } catch (err) {
     console.error('Server Handler Error:', err);
-    return res.status(500).json({ error: err.message || 'Internal server error.' });
+    return res.status(500).json({ error: 'Connection hiccup—please click Send to try again.' });
   }
 }
